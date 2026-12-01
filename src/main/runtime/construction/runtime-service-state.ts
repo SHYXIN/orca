@@ -46,6 +46,9 @@ import type { RecentPtyOutputBuffer } from '../terminal/output/recent-pty-output
 import { ORCA_LAYOUT_OWNER_IS_MAIN } from '../../../shared/workspace-layout/layout-owner-switch'
 import { mainListsEveryPane } from '../terminal/surface/main-terminal-surfaces'
 import { structuredMailboxCustody } from '../orchestration/mailbox/routing/structured-session-mail-target'
+import { structuredMailboxEnded } from '../orchestration/mailbox/structured-mail/structured-mail-custody'
+import { hasPendingEscalation } from '../orchestration/db/messages/pending-escalations'
+import { isHostShuttingDown } from '../../startup/quit/host-shutdown-state'
 
 export abstract class OrcaRuntimeWithStopRequestedPtyIds extends OrcaRuntimeWithAgentOrchestrationDependencies {
   protected abstract isSleptAgentLeaf(leaf: RuntimeLeafRecord): boolean
@@ -301,10 +304,47 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends OrcaRuntimeWith
 
   protected readonly messageWaiters = new RuntimeMessageWaiters()
 
+  protected retryEscalationDelivery(handle: string): void {
+    const db = this._orchestrationDb
+    if (!db) {
+      return
+    }
+    this.mailPointerRepointScheduler.retry(`escalation:${handle}`, () => {
+      if (this._orchestrationDb !== db || isHostShuttingDown()) {
+        return false
+      }
+      try {
+        if (
+          !hasPendingEscalation(db, handle) ||
+          structuredMailboxEnded(handle, db) ||
+          (structuredMailboxCustody(handle, db) === 'elsewhere' &&
+            !this.messageWaiters.has(handle) &&
+            !this.orchestrationMailboxDeliveryTarget.reachesOpenTerminal(handle))
+        ) {
+          return false
+        }
+        const delivery = this.orchestrationStructuredMailboxPointerDelivery
+        if (!delivery.handingOver(handle)) {
+          delivery.invalidateForRetry(handle)
+          this.orchestrationMailboxNotifications.notifyMessageArrived(handle, 'escalation')
+        }
+      } catch (error) {
+        console.warn('[orchestration] retrying escalation delivery failed', handle, error)
+      }
+      return true
+    })
+  }
+
   protected readonly workerTurnStopReportDeps: WorkerTurnStopReportDeps = {
     getDb: () => this._orchestrationDb,
     isWaitingForMail: (mailbox) => this.messageWaiters.has(mailbox),
     notify: (handle, messageType) => this.notifyMessageArrived(handle, messageType),
+    retryEscalation: (handle) => this.retryEscalationDelivery(handle),
+    retryGoneReport: (id, stillOwed) =>
+      this.mailPointerRepointScheduler.retry(
+        `gone:${id}`,
+        () => !isHostShuttingDown() && stillOwed()
+      ),
     isChatMailbox: (mailbox) =>
       typeof structuredMailboxCustody(mailbox, this._orchestrationDb) === 'object',
     coordinatorApprovals: () => this.coordinatorApprovalsEnabled(),

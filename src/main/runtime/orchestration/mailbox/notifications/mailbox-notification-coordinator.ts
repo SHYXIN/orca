@@ -108,7 +108,17 @@ export class OrchestrationMailboxNotificationCoordinator<
         waiters ? [...waiters].flatMap((waiter) => waiter.typeFilter ?? []) : []
       )
       // Let a check awakened in this drain mark its rows read before the push re-reads them.
-      queueMicrotask(() => this.deps.deliverForHandle(mailboxHandle, reservedTypes))
+      queueMicrotask(() => {
+        try {
+          this.deps.deliverForHandle(mailboxHandle, reservedTypes)
+        } catch (error) {
+          console.warn(
+            '[orchestration] delivering mailbox notification failed',
+            mailboxHandle,
+            error
+          )
+        }
+      })
       return
     }
     this.deps.resolveMessageWaiters(consumers)

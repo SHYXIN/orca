@@ -114,6 +114,9 @@ export function observeWorker(
         { ...deps, notify: (handle, type) => woken.push([handle, type]) }
       )
     })
+    if (target.kind === 'local' && (sent || !retryPendingWorkerGone(db, dispatchId, deps))) {
+      deps.usageLimitStall?.release(dispatchId)
+    }
     for (const [handle, type] of woken) {
       deps.notify(handle, type)
     }
@@ -156,6 +159,41 @@ export function reconsiderWorkerRest(
   // A gone report names how its Dispatch settled, so it is still owed once the Dispatch closed.
   const target = row?.report ? currentWorkerTarget(db, dispatchId, row.presence === 'gone') : null
   return row && target ? reconcileWorkerReport(db, target, { ...row, changed: false }, deps) : false
+}
+
+/** The persisted gone report takes over when a worker can no longer reach its stall deadline. */
+export function retryPendingWorkerGone(
+  db: OrchestrationDb,
+  dispatchId: string,
+  deps: WorkerTurnStopReportDeps
+): boolean {
+  const owes = () => {
+    const row = readWorkerPresence(db, dispatchId)
+    return row?.presence === 'gone' && row.report !== null
+  }
+  if (!owes()) {
+    return false
+  }
+  deps.retryGoneReport?.(dispatchId, () => {
+    if (deps.getDb() !== db) {
+      return false
+    }
+    try {
+      const dispatch = db.getDispatchContextById(dispatchId)
+      if (owes() && dispatch && db.getRun(dispatch.run_id)) {
+        reconsiderWorkerRest(db, dispatchId, deps)
+        if (owes()) {
+          return true
+        }
+      }
+      deps.usageLimitStall?.release(dispatchId)
+      return false
+    } catch (error) {
+      console.warn('[orchestration] retrying a gone worker report failed', dispatchId, error)
+      return true
+    }
+  })
+  return true
 }
 
 /** A worker's wait for mail that ended empty no longer holds back its rest. */

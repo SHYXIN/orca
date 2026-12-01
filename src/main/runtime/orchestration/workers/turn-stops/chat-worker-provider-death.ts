@@ -18,8 +18,8 @@ export function reportChatWorkerProviderDeath(
       return
     }
     for (const { dispatch, from } of chatWorkerDispatches(death.sessionId, db)) {
-      deps.usageLimitStall?.release(dispatch.id)
       if (isWorkerStartOrStopUndecided(db.getWorkerDispatch(dispatch.id)?.state)) {
+        deps.usageLimitStall?.release(dispatch.id)
         continue
       }
       // Mail starts the chat again, and its next working edge makes a later death news again.
@@ -59,7 +59,6 @@ export function reportChatWorkerClosedByUser(
       return
     }
     for (const { dispatch, from } of chatWorkerDispatches(closed.sessionId, db)) {
-      deps.usageLimitStall?.release(dispatch.id)
       observeWorkerEnd(
         db,
         runtimeId,

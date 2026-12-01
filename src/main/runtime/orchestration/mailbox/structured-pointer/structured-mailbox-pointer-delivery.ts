@@ -106,6 +106,10 @@ export class OrchestrationStructuredMailboxPointerDelivery<
    *  journal yet. Ends with the pass, however it ends. */
   handingOver = (mailboxHandle: string): boolean => this.passes.has(mailboxHandle)
 
+  invalidateForRetry(mailboxHandle: string): void {
+    this.settledState.invalidate(mailboxHandle)
+  }
+
   /** Retry mail parked on this session's settlement or reattach journal edge. */
   onJournalActivity(sessionId: string): void {
     // The watch stays through its own redrive: only a move, or the last obligation ending, ends it.

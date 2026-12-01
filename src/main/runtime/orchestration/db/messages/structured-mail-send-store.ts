@@ -11,19 +11,27 @@ export type StructuredMailSendRow = {
   session_id: string
   operation_id: string
   minted_at_ms: number
+  admitted?: true
 }
 
-const SEND_COLUMNS = 'mailbox_handle, message_id, session_id, operation_id, minted_at_ms'
+const SEND_COLUMNS = 'mailbox_handle, message_id, session_id, operation_id, minted_at_ms, admitted'
 
 /** A saved send, read column by column: a row whose values don't fit is not one this build wrote. */
 function readStructuredMailSendRow(row: SqliteRow): StructuredMailSendRow | undefined {
-  const { mailbox_handle, message_id, session_id, operation_id, minted_at_ms } = row
+  const { mailbox_handle, message_id, session_id, operation_id, minted_at_ms, admitted } = row
   return typeof mailbox_handle === 'string' &&
     typeof message_id === 'string' &&
     typeof session_id === 'string' &&
     typeof operation_id === 'string' &&
     typeof minted_at_ms === 'number'
-    ? { mailbox_handle, message_id, session_id, operation_id, minted_at_ms }
+    ? {
+        mailbox_handle,
+        message_id,
+        session_id,
+        operation_id,
+        minted_at_ms,
+        ...(admitted === 1 ? { admitted: true } : {})
+      }
     : undefined
 }
 
@@ -145,7 +153,7 @@ export function reserveStructuredMailSend(
         : this.db
             .prepare(
               `UPDATE structured_mail_sends
-                  SET session_id = ?, operation_id = ?, minted_at_ms = ?
+                  SET session_id = ?, operation_id = ?, minted_at_ms = ?, admitted = 0
                 WHERE mailbox_handle = ? AND message_id = ? AND operation_id = ?`
             )
             .run(
@@ -178,6 +186,19 @@ export function reserveStructuredMailSend(
     }
     return reserved
   })
+}
+
+/** The journal has this card. A reservation alone does not confirm admission. */
+export function confirmStructuredMailAdmission(
+  db: OrchestrationDb,
+  row: StructuredMailSendRow
+): void {
+  db.db
+    .prepare(
+      `UPDATE structured_mail_sends SET admitted = 1
+       WHERE mailbox_handle = ? AND session_id = ? AND operation_id = ? AND admitted = 0`
+    )
+    .run(row.mailbox_handle, row.session_id, row.operation_id)
 }
 
 /** The chat has the card: move each message's current attempt under its id. One statement moves

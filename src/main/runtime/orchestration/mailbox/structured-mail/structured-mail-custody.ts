@@ -1,7 +1,10 @@
 /** Whether a chat still owes an orchestration message it was sent, and what became of each send. */
 
 import type { OrchestrationDb } from '../../db/orchestration-db'
-import type { StructuredMailSendRow } from '../../db/messages/structured-mail-send-store'
+import {
+  confirmStructuredMailAdmission,
+  type StructuredMailSendRow
+} from '../../db/messages/structured-mail-send-store'
 import type { StructuredMailboxPointerHost } from '../structured-pointer/structured-mailbox-pointer-host-contract'
 import type { StructuredPointerTarget } from '../structured-pointer/structured-mailbox-pointer-delivery'
 import { structuredMailboxCustody } from '../routing/structured-session-mail-target'
@@ -254,6 +257,9 @@ export function settleStructuredMailAttempt(
     case 'accepted': {
       const message = db.getMessageById(row.message_id)
       if (message) {
+        if (message.type === 'escalation' && !current.admitted) {
+          confirmStructuredMailAdmission(db, row)
+        }
         reconcileLifecycleMessage(db, message)
       }
       const corrected = db.getMessageById(row.message_id)
@@ -327,6 +333,9 @@ export function settleStructuredMailAttempt(
     case 'waiting':
     case 'unreadable': {
       const unread = db.getMessageById(row.message_id)
+      if (state.kind === 'waiting' && unread?.type === 'escalation' && !current.admitted) {
+        confirmStructuredMailAdmission(db, row)
+      }
       if (unread && !unread.read && !unread.delivered_at) {
         db.markAsDelivered([row.message_id], row.mailbox_handle)
       }

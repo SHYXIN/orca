@@ -110,6 +110,9 @@ export type WorkerTurnStopReportDeps = {
   /** `check --wait` holds a `dispatch:<id>` waiter: a deliberate wait. */
   isWaitingForMail: (mailbox: string) => boolean
   notify: (handle: string, messageType: string) => void
+  retryEscalation?: (mailbox: string) => void
+  /** Revisit a durable gone observation whose report could not be committed. */
+  retryGoneReport?: (dispatchId: string, stillOwed: () => boolean) => void
   /** Whether a mailbox reaches a chat coordinator, whose user sees the approval card; unknown reads as no. */
   isChatMailbox?: (mailbox: string) => boolean
   /** Whether the user lets coordinator agents allow this machine's workers' prompts; unknown reads as no. */
@@ -199,7 +202,7 @@ export function sendWorkerReport(
   const woken: [string, string][] = []
   let sent: boolean
   try {
-    // The report and the record of having sent it commit together.
+    // The report and the presence record that names it commit together.
     sent = runLifecycleWriteTransaction(db.db, 'worker_stop_report', () => {
       const inMail =
         target.kind === 'local'
@@ -214,9 +217,12 @@ export function sendWorkerReport(
     console.warn('[orchestration] failed to send a worker stop report', dispatchId, error)
     return false
   }
-  // Committed is sent: a wake that fails does not unsend it.
+  // A committed report is owed to the mailbox until its delivery is admitted.
   for (const [handle, type] of woken) {
     try {
+      if (type === 'escalation') {
+        deps.retryEscalation?.(handle)
+      }
       deps.notify(handle, type)
     } catch (error) {
       console.warn('[orchestration] waking for a worker stop report failed', handle, error)
@@ -228,7 +234,6 @@ export function sendWorkerReport(
 
 export type WorkerReportMail = { id: string; subject: string; payload: Record<string, unknown> }
 
-/** Stored is sent: a failed wake or an earlier send of this stop still reached the mailbox. */
 function mailWorkerReport(
   db: OrchestrationDb,
   dispatch: DispatchContextRow,
@@ -237,7 +242,7 @@ function mailWorkerReport(
   deps: WorkerTurnStopReportDeps,
   woken: [string, string][]
 ): boolean {
-  escalateWorkerFailure(
+  const message = escalateWorkerFailure(
     db,
     dispatch,
     {
@@ -259,7 +264,14 @@ function mailWorkerReport(
     },
     (handle, type) => woken.push([handle, type])
   )
-  return db.getMessageById(id) !== undefined
+  if (message) {
+    return true
+  }
+  const previous = db.getMessageById(id)
+  if (previous?.type === 'escalation' && !previous.read) {
+    deps.retryEscalation?.(previous.to_handle)
+  }
+  return previous !== undefined
 }
 
 /** The Run home imports relayed worker mail into the coordinator's Run and wakes it. The queued

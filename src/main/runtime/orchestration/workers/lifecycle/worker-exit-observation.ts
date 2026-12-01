@@ -70,11 +70,13 @@ export function observeWorkerEnd(
     if (end.processExited) {
       db.settleWorkerStop(dispatch.id)
     }
+    deps.usageLimitStall?.release(dispatch.id)
     return
   }
   // A stop asked for earlier (unconfirmed, or by a runtime before a restart) settles the Dispatch as failed, but sends no mail.
   if (isWorkerStopRequested(state?.state)) {
     db.failDispatch(dispatch.id, end.error, end.options)
+    deps.usageLimitStall?.release(dispatch.id)
     return
   }
   observeWorker(

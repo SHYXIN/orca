@@ -1,6 +1,7 @@
 import { readChatWorkerUsageLimit } from './chat-worker-usage-limit-read'
 import { openDispatchIds } from './restart-worker-stop-report'
 import type { WorkerTurnStopReportDeps } from './worker-turn-stop-report'
+import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
 import {
   isOpen,
   laterContinue,
@@ -196,8 +197,13 @@ export class ChatWorkerUsageLimitStalls implements UsageLimitStallTimers {
         dispatchId === null ? [...this.armed.keys(), ...this.exhausted.keys()] : [dispatchId]
       for (const id of ids) {
         try {
-          if (!db || !isOpen(db.getDispatchContextById(id)) || db.isWorkerStopRequested(id)) {
+          if (!db) {
             this.release(id)
+          } else if (!isOpen(db.getDispatchContextById(id)) || db.isWorkerStopRequested(id)) {
+            const row = readWorkerPresence(db, id)
+            if (row?.presence !== 'gone' || row.report === null) {
+              this.release(id)
+            }
           }
         } catch (error) {
           // Unreadable is not obsolete: its timer, or the hourly probe, reads it again.

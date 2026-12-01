@@ -21,7 +21,10 @@ import {
   takeSplitSource,
   type StructuredMailAdmissionCache
 } from './structured-mail-admission-cache'
-import type { StructuredMailSendRow } from '../../db/messages/structured-mail-send-store'
+import {
+  confirmStructuredMailAdmission,
+  type StructuredMailSendRow
+} from '../../db/messages/structured-mail-send-store'
 import type { QueuedMessageOwed } from '../../../../native-chat/agent-session-journal/queued-messages/queued-message-consume-error'
 import type { AgentMessageSource } from '../../../../../shared/agent-session/journal/agent-session-message-source'
 import * as mailCustody from '../structured-mail/structured-mail-custody'
@@ -176,6 +179,15 @@ export async function admitStructuredMailCard<TWaiter extends OrchestrationMessa
     return 'next'
   }
   const ids = members.map((message) => message.id)
+  const escalation = members.some((message) => message.type === 'escalation')
+  let confirmed = false
+  const admitted = () => {
+    attempts = db.moveStructuredMailSends(attempts, operationId)
+    if (escalation && !confirmed && attempts[0]) {
+      confirmStructuredMailAdmission(db, attempts[0])
+      confirmed = true
+    }
+  }
   // The host's last answer, set inside its own check: a holder, so the read after the send sees it.
   const last: { owed: QueuedMessageOwed } = { owed: 'owed' }
   const outcome = await ctx.deps.host.send({
@@ -204,14 +216,12 @@ export async function admitStructuredMailCard<TWaiter extends OrchestrationMessa
       )
     },
     // At once, not after the agent starts: a build that settles each message alone then finds the card.
-    admitted: () => {
-      attempts = db.moveStructuredMailSends(attempts, operationId)
-    }
+    admitted
   })
   switch (outcome.kind) {
     case 'unattached':
     case 'refused':
-      // Refused before admission (a full queue, a detached chat): retry on the session's next edge.
+      // Refused before admission (a full queue, a detached chat): return the mail for redelivery.
       attempts.forEach((attempt) => db.releaseStructuredMailSend(attempt))
       return 'park'
     case 'obsolete':
@@ -223,10 +233,10 @@ export async function admitStructuredMailCard<TWaiter extends OrchestrationMessa
       }
       return last.owed === 'unavailable' ? 'park' : 'next'
     case 'queued':
-      db.moveStructuredMailSends(attempts, operationId)
+      admitted()
       return 'next'
     case 'sent':
-      attempts = db.moveStructuredMailSends(attempts, operationId)
+      admitted()
       // In doubt, including a resend the host answered from an earlier admission: never again.
       if (outcome.state === 'accepted' || outcome.state === 'unknown') {
         // One observation of the card answers for every message on it.

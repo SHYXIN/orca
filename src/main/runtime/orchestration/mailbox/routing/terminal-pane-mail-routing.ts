@@ -17,6 +17,7 @@ import {
 import { resolveStructuredWorkerAuthority } from '../../terminal-authority/structured-sessions/structured-worker-authority'
 import type { StructuredPointerTarget } from '../structured-pointer/structured-mailbox-pointer-delivery'
 import type { OrchestrationDb } from '../../db/orchestration-db'
+import { hasPendingEscalation } from '../../db/messages/pending-escalations'
 import {
   orchestrationMailNotice,
   type AgentMessageSource
@@ -320,6 +321,10 @@ export abstract class OrcaRuntimeWithGetPtyRecordForPaneKey extends RuntimeSlept
     }
     for (const handle of handles) {
       try {
+        const db = this._orchestrationDb
+        if (db && hasPendingEscalation(db, handle)) {
+          this.retryEscalationDelivery(handle)
+        }
         if (handle.startsWith('run:') || handle.startsWith('dispatch:')) {
           this.mailPointerRepointScheduler.schedule(handle)
           continue

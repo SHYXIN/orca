@@ -98,6 +98,11 @@ class OrchestrationDbCore {
     refreshOutstandingDeliveryTrigger(this.db)
     installWorkerTerminalPriorOwnerIndex(this)
     installWorkerTerminalReleaseAttempts(this)
+    if (!this.hasColumn('structured_mail_sends', 'admitted')) {
+      this.db.exec(
+        'ALTER TABLE structured_mail_sends ADD COLUMN admitted INTEGER NOT NULL DEFAULT 0'
+      )
+    }
     for (const [table, columns] of [
       // reply_to: the message a reply answers, when its sender named one.
       ['messages', ['answer_sender_snapshot', 'reply_to', 'whole_offer_operation_id']],
