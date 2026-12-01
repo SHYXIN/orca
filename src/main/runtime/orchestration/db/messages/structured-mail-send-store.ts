@@ -17,7 +17,7 @@ export type StructuredMailSendRow = {
 const SEND_COLUMNS = 'mailbox_handle, message_id, session_id, operation_id, minted_at_ms, admitted'
 
 /** A saved send, read column by column: a row whose values don't fit is not one this build wrote. */
-function readStructuredMailSendRow(row: SqliteRow): StructuredMailSendRow | undefined {
+export function readStructuredMailSendRow(row: SqliteRow): StructuredMailSendRow | undefined {
   const { mailbox_handle, message_id, session_id, operation_id, minted_at_ms, admitted } = row
   return typeof mailbox_handle === 'string' &&
     typeof message_id === 'string' &&
@@ -43,22 +43,6 @@ export function getStructuredMailSends(
     .prepare(
       `SELECT ${SEND_COLUMNS} FROM structured_mail_sends WHERE mailbox_handle = ? ORDER BY minted_at_ms`
     )
-    .all(mailboxHandle)
-    .flatMap((row) => readStructuredMailSendRow(row) ?? [])
-}
-
-export function getUnadmittedEscalationSends(
-  db: OrchestrationDb,
-  mailboxHandle: string
-): StructuredMailSendRow[] {
-  return db.db
-    .prepare(`
-    SELECT s.mailbox_handle, s.message_id, s.session_id, s.operation_id, s.minted_at_ms, s.admitted
-      FROM structured_mail_sends AS s
-      CROSS JOIN messages AS m ON m.id = s.message_id
-     WHERE s.mailbox_handle = ? AND s.admitted = 0
-       AND m.type = 'escalation' AND m.read = 0 AND m.to_handle = s.mailbox_handle
-  `)
     .all(mailboxHandle)
     .flatMap((row) => readStructuredMailSendRow(row) ?? [])
 }
@@ -206,19 +190,6 @@ export function reserveStructuredMailSend(
     }
     return reserved
   })
-}
-
-/** The journal has this card. A reservation alone does not confirm admission. */
-export function confirmStructuredMailAdmission(
-  db: OrchestrationDb,
-  row: StructuredMailSendRow
-): void {
-  db.db
-    .prepare(
-      `UPDATE structured_mail_sends SET admitted = 1
-       WHERE mailbox_handle = ? AND message_id = ? AND session_id = ? AND operation_id = ? AND admitted = 0`
-    )
-    .run(row.mailbox_handle, row.message_id, row.session_id, row.operation_id)
 }
 
 /** The chat has the card: move each message's current attempt under its id. One statement moves

@@ -1,4 +1,5 @@
 import type { OrchestrationDb } from '../orchestration-db'
+import { readStructuredMailSendRow, type StructuredMailSendRow } from './structured-mail-send-store'
 
 const UNREAD_ESCALATION = `m.type = 'escalation' AND m.read = 0 AND m.delivery_contract = 'current_delivery'`
 
@@ -36,4 +37,33 @@ export function hasPendingEscalation(db: OrchestrationDb, mailboxHandle: string)
   `)
       .get(mailboxHandle, mailboxHandle, mailboxHandle, JSON.stringify(held)) !== undefined
   )
+}
+
+export function getUnadmittedEscalationSends(
+  db: OrchestrationDb,
+  mailboxHandle: string
+): StructuredMailSendRow[] {
+  return db.db
+    .prepare(`
+    SELECT s.mailbox_handle, s.message_id, s.session_id, s.operation_id, s.minted_at_ms, s.admitted
+      FROM structured_mail_sends AS s
+      CROSS JOIN messages AS m ON m.id = s.message_id
+     WHERE s.mailbox_handle = ? AND s.admitted = 0
+       AND m.type = 'escalation' AND m.read = 0 AND m.to_handle = s.mailbox_handle
+  `)
+    .all(mailboxHandle)
+    .flatMap((row) => readStructuredMailSendRow(row) ?? [])
+}
+
+/** The journal has this card. A reservation alone does not confirm admission. */
+export function confirmStructuredMailAdmission(
+  db: OrchestrationDb,
+  row: StructuredMailSendRow
+): void {
+  db.db
+    .prepare(
+      `UPDATE structured_mail_sends SET admitted = 1
+       WHERE mailbox_handle = ? AND message_id = ? AND session_id = ? AND operation_id = ? AND admitted = 0`
+    )
+    .run(row.mailbox_handle, row.message_id, row.session_id, row.operation_id)
 }

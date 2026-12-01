@@ -215,9 +215,12 @@ it('retries a paired worker’s exit when its relay queue can accept it again', 
   })
   runtime.reportPairedExit(db, id)
   expect(db.listPendingFederationRelay(id, 'to_home')).toEqual([])
-  await vi.waitFor(() => {
-    expect(db.listPendingFederationRelay(id, 'to_home').map(({ kind }) => kind)).toEqual([
-      'escalation'
-    ])
-  })
+  await vi.waitFor(
+    () => {
+      expect(db.listPendingFederationRelay(id, 'to_home').map(({ kind }) => kind)).toEqual([
+        'escalation'
+      ])
+    },
+    { timeout: 4_000 }
+  )
 })

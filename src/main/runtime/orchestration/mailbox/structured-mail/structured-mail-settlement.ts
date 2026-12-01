@@ -1,9 +1,7 @@
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import type { OrchestrationCliCommand } from '../../workers/launch/orchestration-cli-command'
-import {
-  getUnadmittedEscalationSends,
-  type StructuredMailSendRow
-} from '../../db/messages/structured-mail-send-store'
+import { getUnadmittedEscalationSends } from '../../db/messages/pending-escalations'
+import type { StructuredMailSendRow } from '../../db/messages/structured-mail-send-store'
 import type { StructuredMailboxPointerHost } from '../structured-pointer/structured-mailbox-pointer-host-contract'
 import type { QueuedMessageOwed } from '../../../../native-chat/agent-session-journal/queued-messages/queued-message-consume-error'
 import type { JournalMailObservation } from '../../../../native-chat/agent-session-journal/journal-mail-observation'

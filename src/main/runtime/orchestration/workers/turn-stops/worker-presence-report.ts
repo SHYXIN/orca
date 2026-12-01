@@ -2,6 +2,7 @@ import type { OrchestrationDb } from '../../db/orchestration-db'
 import { hasOutboundCoordinatorReport } from '../../db/messages/dispatch-outbound-coordinator-report'
 import { readCoordinatorMailCount } from '../../db/messages/dispatch-read-mail'
 import { observeWorkerGone } from './worker-gone-report'
+import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transaction-runner'
 import { confirmUnknownWorkerStart, observeWorkerWorking } from './worker-working-observation'
 import { POTENTIALLY_LIVE_REMOTE_ATTACHMENT_STATES } from '../../db/federation/remote-attachment-liveness'
 import {
@@ -89,20 +90,23 @@ export function observeWorker(
     return false
   }
   if (observation.presence === 'gone') {
-    return observeWorkerGone(db, target, observation, deps, (current, fence, settled, reportDeps) =>
-      reconcileWorkerReport(
-        db,
-        target,
-        nextWorkerPresence(current, {
-          presence: 'gone',
-          fence,
-          report: storedReport(
-            { ...observation.gone, ...(settled ? { settled } : {}) },
-            observation
-          )
-        }),
-        reportDeps
-      )
+    return observeWorkerGone(db, target, observation, deps, (current, fence, reportDeps) =>
+      runLifecycleWriteTransaction(db.db, 'observe_worker_gone', () => {
+        const settled = observation.settle?.()
+        return reconcileWorkerReport(
+          db,
+          target,
+          nextWorkerPresence(current, {
+            presence: 'gone',
+            fence,
+            report: storedReport(
+              { ...observation.gone, ...(settled ? { settled } : {}) },
+              observation
+            )
+          }),
+          reportDeps
+        )
+      })
     )
   }
   const current = readWorkerPresence(db, dispatchId)

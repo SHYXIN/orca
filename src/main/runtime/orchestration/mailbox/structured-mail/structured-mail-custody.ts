@@ -1,11 +1,8 @@
 /** Whether a chat still owes an orchestration message it was sent, and what became of each send. */
 
 import type { OrchestrationDb } from '../../db/orchestration-db'
-import {
-  confirmStructuredMailAdmission,
-  type StructuredMailSendRow
-} from '../../db/messages/structured-mail-send-store'
-import type { StructuredMailboxPointerHost } from '../structured-pointer/structured-mailbox-pointer-host-contract'
+import { confirmStructuredMailAdmission } from '../../db/messages/pending-escalations'
+import type { StructuredMailSendRow } from '../../db/messages/structured-mail-send-store'
 import type { StructuredPointerTarget } from '../structured-pointer/structured-mailbox-pointer-delivery'
 import { structuredMailboxCustody } from '../routing/structured-session-mail-target'
 import { structuredMailWasDeliveredWhole } from './structured-mail-whole'
@@ -22,6 +19,8 @@ import {
   AGENT_SESSION_OPERATION_FUTURE_SKEW_MS,
   parseAgentSessionOperationTimestamp
 } from '../../../../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
+
+export { observeStructuredMailAttempt } from './structured-mail-observation'
 
 /** A recorded send made again: under the same id when it was never admitted, or under a new one
  *  after a proven rejection and a later turn or /clear. */
@@ -193,20 +192,6 @@ export function hasStructuredMailSends(db: OrchestrationDb | null, mailboxHandle
     // A database closing under shutdown has nothing left to settle.
     return false
   }
-}
-
-export async function observeStructuredMailAttempt(
-  host: Pick<StructuredMailboxPointerHost, 'observe' | 'observeMail'>,
-  row: StructuredMailSendRow
-): Promise<JournalMailObservation> {
-  return host.observeMail
-    ? host.observeMail(row)
-    : {
-        epoch: '',
-        state: await host.observe(row.session_id, row.operation_id),
-        body: null,
-        withdrawal: 'unknown'
-      }
 }
 
 /** Every consumer applies the observed outcome to the current exact attempt and current custody. */

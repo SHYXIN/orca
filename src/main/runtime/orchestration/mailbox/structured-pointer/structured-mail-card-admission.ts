@@ -21,10 +21,8 @@ import {
   takeSplitSource,
   type StructuredMailAdmissionCache
 } from './structured-mail-admission-cache'
-import {
-  confirmStructuredMailAdmission,
-  type StructuredMailSendRow
-} from '../../db/messages/structured-mail-send-store'
+import { confirmStructuredMailAdmission } from '../../db/messages/pending-escalations'
+import type { StructuredMailSendRow } from '../../db/messages/structured-mail-send-store'
 import type { QueuedMessageOwed } from '../../../../native-chat/agent-session-journal/queued-messages/queued-message-consume-error'
 import type { AgentMessageSource } from '../../../../../shared/agent-session/journal/agent-session-message-source'
 import * as mailCustody from '../structured-mail/structured-mail-custody'

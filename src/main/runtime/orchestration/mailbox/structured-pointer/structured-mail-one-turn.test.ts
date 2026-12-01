@@ -26,7 +26,10 @@ import { STRUCTURED_MAIL_COALESCE_MS } from '../structured-mail/structured-mail-
 import { StructuredMailOverdue } from '../structured-mail/structured-mail-overdue'
 import { ORCHESTRATION_READINESS_TIMEOUT_MS } from '../../../../../shared/orchestration/orchestration-timing-budgets'
 import { structuredMailMessage } from '../structured-mail/structured-mail-source'
-import { mintAgentSessionOperationId } from './structured-pointer-operation-id'
+import {
+  mintAgentSessionOperationId,
+  structuredMailCardIdOf
+} from './structured-pointer-operation-id'
 import {
   observeStructuredMailAttempt,
   settleStructuredMailAttempt
@@ -512,6 +515,7 @@ describe('structured mail: one turn per wake', () => {
 
   it('retries an unadmitted escalation without settling unchanged waiting cards', async () => {
     chat.queues = true
+    chat.idle = false
     const delivery = lane(db, chat)
     const ids = Array.from({ length: 10 }, (_, index) => send(`Waiting ${index}`, 'question'))
     delivery.deliverForHandle(MAILBOX)
@@ -519,7 +523,7 @@ describe('structured mail: one turn per wake', () => {
     expect(chat.handed().flat()).toEqual(ids)
 
     const id = send('Worker exited', 'escalation')
-    const operationId = mintAgentSessionOperationId(Date.now())
+    const operationId = structuredMailCardIdOf(mintAgentSessionOperationId(Date.now()))
     db.reserveStructuredMailSend(
       {
         mailbox_handle: MAILBOX,

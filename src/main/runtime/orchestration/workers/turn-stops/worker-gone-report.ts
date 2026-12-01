@@ -1,5 +1,4 @@
 import type { OrchestrationDb } from '../../db/orchestration-db'
-import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transaction-runner'
 import {
   readWorkerPresence,
   type WorkerPresenceRow
@@ -7,7 +6,6 @@ import {
 import type { WorkerObservation } from './worker-presence-report'
 import {
   workerTurnStopDispatchId,
-  type WorkerTurnStop,
   type WorkerTurnStopDispatch,
   type WorkerTurnStopReportDeps
 } from './worker-turn-stop-report'
@@ -22,7 +20,6 @@ export function observeWorkerGone(
   report: (
     current: WorkerPresenceRow | null,
     fence: string | null,
-    settled: WorkerTurnStop['settled'],
     deps: WorkerTurnStopReportDeps
   ) => boolean
 ): boolean {
@@ -39,12 +36,10 @@ export function observeWorkerGone(
       ['pending', 'dispatched'].includes(db.getDispatchContextById(id)?.status ?? '')
     const fence = current?.presence === 'gone' && !open ? current.fence : observation.fence
     const woken: [string, string][] = []
-    const stored = runLifecycleWriteTransaction(db.db, 'observe_worker_gone', () =>
-      report(current, fence, observation.settle?.(), {
-        ...deps,
-        notify: (handle, type) => woken.push([handle, type])
-      })
-    )
+    const stored = report(current, fence, {
+      ...deps,
+      notify: (handle, type) => woken.push([handle, type])
+    })
     if (stored && target.kind === 'local') {
       deps.usageLimitStall?.release(id)
     }
