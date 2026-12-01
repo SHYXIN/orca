@@ -43,13 +43,12 @@ import { NativeChatPromptSlotNotices } from './composer/controls/NativeChatCompo
 import { NativeChatAntigravityAuthProvider } from './antigravity-auth/native-chat-antigravity-auth'
 import {
   NativeChatInstallSlot,
-  useNativeChatInstallSlot as useInstallSlot
+  useNativeChatInstallSlot
 } from './host-access/NativeChatInstallSlot'
 import { useNativeChatComposerError } from './composer/controls/use-native-chat-composer-notice'
 import { useNativeChatProvisionalLaunch } from './host-access/use-native-chat-provisional-launch'
 import { useNativeChatRewindHost } from './messages/actions/use-native-chat-rewind-host'
 import { NativeChatRowActionsProvider } from './messages/actions/NativeChatRowActionsProvider'
-import { useNativeChatItemAnswerPane as useAnswerPane } from './bot-items/native-chat-item-answer-scope'
 import { NativeChatQueuedMessageList } from './queue/NativeChatQueuedMessageList'
 import { cancelStructuredPrompt } from './session/structured/writes/native-chat-structured-stop-controls'
 import { useNativeChatBotHome } from './NativeChatBotHomeScope'
@@ -112,7 +111,6 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
     transportEnabled: provisionalLaunch.transportEnabled,
     ...(provisionalLaunch.launch ? { launch: provisionalLaunch.launch } : {})
   })
-  const answerScope = useAnswerPane(props.sessionId, controller.contextClear, focusComposer)
   useRecheckNativeChatFileLinksWhenTurnEnds(controller.isWorking)
   const { composerError, reportComposerError } = useNativeChatComposerError(
     controller.commandRefusalCauses
@@ -185,14 +183,17 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
   const composerShown =
     (prompt === null || promptsUnanswerable) && readFailure?.final !== true && !botServerDown
   // An owned prompt keeps its card; otherwise a missing program leaves the composer disabled.
-  const install = useInstallSlot(props, agentLabel, viewState.kind === 'empty' ? 'hero' : 'strip')
+  const installLayout = viewState.kind === 'empty' ? 'hero' : 'strip'
+  const install = useNativeChatInstallSlot(props, agentLabel, installLayout)
+  const canMention = composerShown && install.unavailableHint === undefined
   const crew = useNativeChatCrewSource({
     target: props.target,
     sessionId: props.sessionId,
     isVisible: props.isVisible,
     composerRef,
-    canMention: composerShown && install.unavailableHint === undefined
+    canMention
   })
+  const cancelPrompt = () => cancelStructuredPrompt(controller, prompt)
   const surface = useNativeChatSurface({
     tabId: props.tabId,
     sessionId: props.sessionId,
@@ -208,7 +209,6 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
     ...paneCommands
   })
   const forks = useNativeChatPaneFork(props, controller, ownerWorktreeId)
-  const rowActions = { pane: props, chat: submits.rows, forks, answerScope }
   const transport = useNativeChatStructuredComposerTransport({
     props,
     controller,
@@ -284,7 +284,7 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
                         pane={{ slot: install.slot, agent: props.agent, tabId: props.tabId }}
                       />
                     ) : (
-                      <NativeChatRowActionsProvider {...rowActions}>
+                      <NativeChatRowActionsProvider pane={props} chat={submits.rows} forks={forks}>
                         <NativeChatUsageLimitActionsProvider
                           recovery={controller}
                           pane={props}
@@ -360,7 +360,7 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
                     key={prompt ? `${prompt.itemId}:${prompt.revision}` : undefined}
                     prompt={prompt}
                     promptResponse={promptResponse}
-                    onCancel={() => cancelStructuredPrompt(controller, prompt)}
+                    onCancel={cancelPrompt}
                     shouldFocus={!promptsUnanswerable && props.isVisible && props.isFocusedGroup}
                     answerInputRef={questionAnswerInputRef}
                   />
@@ -390,7 +390,6 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
                     ref={composerRef}
                     terminalTabId={props.tabId}
                     paneKey={paneKey}
-                    itemAnswerScopeKey={answerScope.draftScopeKey}
                     draftScopeKey={structuredAgentSessionDraftScopeKey(props.sessionId)}
                     targetPtyId={null}
                     agent={props.agent}

@@ -11,7 +11,11 @@ import {
 } from './native-chat-row-height-estimate'
 import { nativeChatPinnedRowIndexes, nativeChatTranscriptRange } from './native-chat-pinned-rows'
 import { useNativeChatRowMeasure } from './use-native-chat-row-measure'
-import { nativeChatSlotKey } from '../../conversation/slots/native-chat-transcript-slot-selection'
+import {
+  nativeChatSlotIndexOf,
+  nativeChatSlotKey
+} from '../../conversation/slots/native-chat-transcript-slot-selection'
+import { nativeChatTranscriptSlotRow } from '../navigation/use-native-chat-rail-jump-landing'
 import type { NativeChatTranscriptSlot } from '../../conversation/slots/native-chat-transcript-slots'
 import {
   useNativeChatViewportAlign,
@@ -47,6 +51,8 @@ export type NativeChatTranscriptWindow = {
   consumeProgrammaticScroll: (event: Event) => boolean
   /** Rebase a pending end reconcile while the reader takes over this frame. */
   reconcileReaderScroll: (isTakingOver: boolean) => void
+  restoreFindAnchor: (messageId: string, offset: number) => void
+  unfoldedForFind: boolean
 }
 
 export function useNativeChatTranscriptWindow({
@@ -55,6 +61,7 @@ export function useNativeChatTranscriptWindow({
   isVisible,
   revealIndex,
   newRowsMarkerIndex,
+  unfoldedForFind = false,
   typography = DEFAULT_ROW_TYPOGRAPHY
 }: {
   scrollRef: React.RefObject<HTMLDivElement | null>
@@ -64,6 +71,7 @@ export function useNativeChatTranscriptWindow({
   revealIndex: number
   /** Slot drawing the "New" marker, or -1. */
   newRowsMarkerIndex?: number
+  unfoldedForFind?: boolean
   /** Chat text scale; gap scales with the text size. */
   typography?: NativeChatRowTypography
 }): NativeChatTranscriptWindow {
@@ -93,8 +101,10 @@ export function useNativeChatTranscriptWindow({
   // Pinned-set identity must invalidate cached mounted indexes so reveals mount their row; measurement memoization stays separate.
   const rangeExtractor = useCallback(
     (range: { startIndex: number; endIndex: number; overscan: number; count: number }) =>
-      nativeChatTranscriptRange(range, pinned),
-    [pinned]
+      unfoldedForFind
+        ? Array.from({ length: range.count }, (_, index) => index)
+        : nativeChatTranscriptRange(range, pinned),
+    [pinned, unfoldedForFind]
   )
 
   const scaledGapPx = NATIVE_CHAT_ROW_GAP_PX * typography.spacingScale
@@ -268,6 +278,27 @@ export function useNativeChatTranscriptWindow({
       reconcileReaderScroll(true)
     }
   }, [isAlignHeld, reconcileReaderScroll])
+  const restoreFindAnchor = useCallback(
+    (messageId: string, offset: number) => {
+      const index = nativeChatSlotIndexOf(keySlots, messageId)
+      if (index < 0) {
+        return
+      }
+      const row = nativeChatTranscriptSlotRow(scrollRef.current, index)
+      if (row) {
+        const member = row.querySelector<HTMLElement>(
+          `[data-native-chat-bot-fold-member="${CSS.escape(messageId)}"]`
+        )
+        alignToViewportTop(member ?? row, 'start', offset)
+        return
+      }
+      const estimate = virtualizer.getOffsetForIndex(index, 'start')
+      if (estimate) {
+        restoreScrollOffset(estimate[0] + offset)
+      }
+    },
+    [alignToViewportTop, keySlots, restoreScrollOffset, scrollRef, virtualizer]
+  )
 
   return {
     virtualItems: virtualizer.getVirtualItems(),
@@ -283,6 +314,8 @@ export function useNativeChatTranscriptWindow({
     restoreScrollOffset,
     markProgrammaticScroll: programmaticScrollMarks.mark,
     consumeProgrammaticScroll,
-    reconcileReaderScroll
+    reconcileReaderScroll,
+    restoreFindAnchor,
+    unfoldedForFind
   }
 }
