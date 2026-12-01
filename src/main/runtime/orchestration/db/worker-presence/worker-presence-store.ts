@@ -56,6 +56,11 @@ export function readWorkerPresence(
   }
 }
 
+export function hasPendingWorkerGone(db: OrchestrationDb, dispatchId: string): boolean {
+  const row = readWorkerPresence(db, dispatchId)
+  return row?.presence === 'gone' && row.report !== null
+}
+
 /** The same presence under the same fence is the same fact, seen again: it keeps its generation. */
 export function nextWorkerPresence(
   current: WorkerPresenceRow | null,
@@ -117,14 +122,20 @@ export function settleWorkerRestUnreported(db: OrchestrationDb, dispatchId: stri
 }
 
 /** Dispatches whose worker rests, or went away, with a report still undecided. */
-export function listUndecidedWorkerRests(db: OrchestrationDb): string[] {
+export function listUndecidedWorkerRests(
+  db: OrchestrationDb
+): { dispatchId: string; gone: boolean }[] {
   return db.db
     .prepare(
-      `SELECT dispatch_id FROM worker_presence
+      `SELECT dispatch_id, presence FROM worker_presence
         WHERE report IS NOT NULL AND presence != 'working'`
     )
     .all()
-    .flatMap((row) => (typeof row.dispatch_id === 'string' ? [row.dispatch_id] : []))
+    .flatMap((row) =>
+      typeof row.dispatch_id === 'string'
+        ? [{ dispatchId: row.dispatch_id, gone: row.presence === 'gone' }]
+        : []
+    )
 }
 
 /** A worker report this machine relayed toward its Run home under this id. */

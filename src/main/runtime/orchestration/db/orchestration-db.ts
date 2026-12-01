@@ -98,16 +98,12 @@ class OrchestrationDbCore {
     refreshOutstandingDeliveryTrigger(this.db)
     installWorkerTerminalPriorOwnerIndex(this)
     installWorkerTerminalReleaseAttempts(this)
-    if (!this.hasColumn('structured_mail_sends', 'admitted')) {
-      this.db.exec(
-        'ALTER TABLE structured_mail_sends ADD COLUMN admitted INTEGER NOT NULL DEFAULT 0'
-      )
-    }
     for (const [table, columns] of [
       // reply_to: the message a reply answers, when its sender named one.
       ['messages', ['answer_sender_snapshot', 'reply_to', 'whole_offer_operation_id']],
       ['federation_relay_items', ['answer_sender_report']],
-      ['message_dispatch_provenance', ['sender_snapshot']]
+      ['message_dispatch_provenance', ['sender_snapshot']],
+      ['structured_mail_sends', ['admitted']]
     ] as const) {
       const existing = new Set(
         this.db
@@ -117,6 +113,7 @@ class OrchestrationDbCore {
       )
       for (const column of columns) {
         if (!existing.has(column)) {
+          const definition = table === 'structured_mail_sends' ? 'INTEGER DEFAULT 0' : 'TEXT'
           this.db.exec(
             table === 'messages' && column === 'whole_offer_operation_id'
               ? `BEGIN IMMEDIATE;
@@ -128,7 +125,7 @@ class OrchestrationDbCore {
                      LIMIT 1)
                  WHERE id IN (SELECT message_id FROM structured_mail_sends);
                  COMMIT;`
-              : `ALTER TABLE ${table} ADD COLUMN ${column} TEXT`
+              : `ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`
           )
         }
       }
@@ -188,6 +185,8 @@ class OrchestrationDbCore {
         ON messages(run_id) WHERE id LIKE 'msg\\_stop\\_%' ESCAPE '\\';
       CREATE INDEX IF NOT EXISTS idx_messages_stop_reports_type_seq
         ON messages(type, sequence DESC) WHERE id LIKE 'msg\\_stop\\_%' ESCAPE '\\';
+      CREATE INDEX IF NOT EXISTS idx_structured_mail_sends_unadmitted
+        ON structured_mail_sends(mailbox_handle, message_id) WHERE admitted = 0;
       DROP INDEX IF EXISTS idx_worker_terminal_resources_handle;
       CREATE INDEX IF NOT EXISTS idx_worker_terminal_resources_handle_updated
         ON worker_terminal_resources(terminal_handle, updated_at DESC);

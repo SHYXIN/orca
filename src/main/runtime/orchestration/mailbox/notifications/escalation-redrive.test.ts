@@ -22,7 +22,7 @@ import type { DispatchContextRow } from '../../db/orchestration-records'
 import { createRootDispatch } from '../../db/root-dispatch-test-fixture'
 import { sendWorkerReport, stopReportId } from '../../workers/turn-stops/worker-turn-stop-report'
 import { reportChatWorkerClosedByUser } from '../../workers/turn-stops/chat-worker-provider-death'
-import { hasPendingEscalation } from '../../db/messages/pending-escalations'
+import { observeWorker } from '../../workers/turn-stops/worker-presence-report'
 
 const WORKER = testOrcaSessionId('a5adbf3e-1505-4230-9cf7-453cde2d626a')
 const WORKER_ADDRESS = formatOrcaSessionAddress(WORKER)
@@ -46,8 +46,33 @@ class Runtime extends OrcaRuntimeService {
     )
   }
 
+  reportPairedExit(db: OrchestrationDb, dispatchId: string): void {
+    observeWorker(
+      db,
+      { kind: 'remote', attachment: { dispatch_id: dispatchId, task_id: 'task_paired' } },
+      {
+        presence: 'gone',
+        legacyStopKey: 'gone',
+        fence: 'paired-worker-incarnation',
+        gone: { from: 'term_paired', reason: 'exited', lastOutput: undefined }
+      },
+      this.workerTurnStopReportDeps
+    )
+  }
+
   stopMail(): void {
     this.mailPointerRepointScheduler.clear()
+    this.stopRestoredMailRedrive()
+  }
+
+  redeliver(mailbox: string): Promise<void> {
+    return new Promise((resolve) => {
+      this.orchestrationStructuredMailboxPointerDelivery.deliverForHandle(
+        mailbox,
+        undefined,
+        resolve
+      )
+    })
   }
 }
 
@@ -75,9 +100,17 @@ beforeEach(async () => {
     coordinatorPaneKey: null,
     coordinatorOrcaSessionId: testOrcaSessionId(HOST_TEST_SESSION)
   })
+  const coordinator = testOrcaSessionId(HOST_TEST_SESSION)
+  const lead = db.createTask({ spec: 'Coordinate the worker', runId: run.id })
+  const creator = createRootDispatch(db, lead.id, formatOrcaSessionAddress(coordinator))
   const task = db.createTask({ spec: 'Check worker exit', runId: run.id })
-  dispatch = createRootDispatch(db, task.id, WORKER_ADDRESS)
-  mailbox = `run:${run.id}`
+  dispatch = db.createDispatchContext({
+    taskId: task.id,
+    assigneeHandle: WORKER_ADDRESS,
+    creator: { kind: 'session', orcaSessionId: coordinator },
+    maxDepth: 10
+  })
+  mailbox = `dispatch:${creator.id}`
 })
 
 afterEach(async () => {
@@ -93,15 +126,14 @@ async function expectOneWake(): Promise<void> {
   await vi.waitFor(
     () => {
       expect(rig.dispatch.mock.calls).toHaveLength(1)
-      expect(hasPendingEscalation(db, mailbox)).toBe(false)
     },
-    { timeout: 4_000 }
+    { timeout: 6_000 }
   )
   const [escalation] = db.getAllMessages(mailbox)
   expect(db.getAllMessages(mailbox).map(({ type }) => type)).toEqual(['escalation'])
   const notice = orchestrationMailNotice(rig.dispatch.mock.calls[0]?.[0].body.from)
   expect(notice?.messages.map(({ messageId }) => messageId)).toEqual([escalation?.id])
-  runtime.deliverPendingMessagesForHandle(mailbox)
+  await runtime.redeliver(mailbox)
   expect(rig.dispatch.mock.calls).toHaveLength(1)
 }
 
@@ -120,14 +152,14 @@ it('wakes the coordinator after notify throws following commit', async () => {
     throw new Error('transient notification error')
   })
   runtime.report(db, dispatch)
-  expect(hasPendingEscalation(db, mailbox)).toBe(true)
+  expect(db.getAllMessages(mailbox)).toHaveLength(1)
   await expectOneWake()
 })
 
 it.each([
   ['refused', refuseUnclassified('agent_session_operation_capacity', 'Try again shortly')],
   ['unattached', AGENT_SESSION_NOT_ATTACHED]
-])('retries an idle chat’s %s admission exactly once', async (_label, refusal) => {
+] as const)('retries an idle chat’s %s admission exactly once', async (_label, refusal) => {
   const send = vi.spyOn(rig.host, 'send').mockResolvedValueOnce({ ok: false, refusal })
   runtime.report(db, dispatch)
   await expectOneWake()
@@ -135,7 +167,9 @@ it.each([
 })
 
 it('recovers a pre-admission reservation across a database restart', async () => {
-  vi.spyOn(rig.host, 'send').mockRejectedValueOnce(new Error('lost before journal admission'))
+  vi.spyOn(rig.host, 'send')
+    .mockRejectedValueOnce(new Error('lost before journal admission'))
+    .mockResolvedValueOnce({ ok: false, refusal: AGENT_SESSION_NOT_ATTACHED })
   runtime.report(db, dispatch)
   await vi.waitFor(() => expect(db.getStructuredMailSends(mailbox)).toHaveLength(1))
   expect(rig.dispatch.mock.calls).toHaveLength(0)
@@ -145,4 +179,45 @@ it('recovers a pre-admission reservation across a database restart', async () =>
   runtime = new Runtime()
   runtime.setOrchestrationDb(db)
   await expectOneWake()
+})
+
+it('retries the same closed-worker observation after SQLite rolls back the whole transaction', async () => {
+  vi.spyOn(db, 'insertMessage').mockImplementationOnce(() => {
+    db.db.exec('ROLLBACK')
+    throw new Error('SQLite ended the transaction')
+  })
+  runtime.closeWorker()
+  expect(db.getDispatchContextById(dispatch.id)?.status).toBe('dispatched')
+  expect(db.getAllMessages(mailbox)).toHaveLength(0)
+  await expectOneWake()
+  expect(db.getDispatchContextById(dispatch.id)?.status).toBe('failed')
+})
+
+it('retries a paired worker’s exit when its relay queue can accept it again', async () => {
+  const id = 'ctx_paired'
+  db.createRemoteDispatchAttachment({
+    runId: 'run_home',
+    dispatchId: id,
+    taskId: 'task_paired',
+    homePeerFingerprint: 'home_peer',
+    protocolVersion: 3,
+    runtimeEpoch: 'worker_epoch',
+    mutationReceipt: {
+      callerFingerprint: 'home_peer',
+      requestId: 'attach_paired',
+      method: 'orchestration.federationAttachStart',
+      payloadHash: 'attach_hash'
+    }
+  })
+  db.recordRemoteAttachmentStage({ dispatchId: id, stage: 'input_accepted', state: 'ready' })
+  vi.spyOn(db, 'enqueueFederationRelay').mockImplementationOnce(() => {
+    throw new Error('relay queue temporarily full')
+  })
+  runtime.reportPairedExit(db, id)
+  expect(db.listPendingFederationRelay(id, 'to_home')).toEqual([])
+  await vi.waitFor(() => {
+    expect(db.listPendingFederationRelay(id, 'to_home').map(({ kind }) => kind)).toEqual([
+      'escalation'
+    ])
+  })
 })

@@ -14,6 +14,7 @@ import { structuredMailboxCustody } from '../mailbox/routing/structured-session-
 import { closeOrphanedTerminalApprovals } from '../workers/approvals/terminal-approval-orphans'
 import { isHostShuttingDown } from '../../../startup/quit/host-shutdown-state'
 import { createRuntimeRestoredMailRedrive } from '../mailbox/notifications/restored-mail-redrive'
+import { pendingEscalationMailboxes } from './messages/pending-escalations'
 import { OrcaRuntimeWithAutomationApiOperations } from '../../workspaces/persisted-surfaces/automation-api-operations'
 
 export abstract class RuntimeOrchestrationDatabaseAccess extends OrcaRuntimeWithAutomationApiOperations {
@@ -62,6 +63,7 @@ export abstract class RuntimeOrchestrationDatabaseAccess extends OrcaRuntimeWith
       this.bindCrewChanges(this._orchestrationDb)
       this.ensureOrchestrationFederationRelay()
       this.scheduleRestoredMessageRepoints()
+      this.restoreEscalationRetries(db)
       this.bindWorkerTerminalAutoRelease(this._orchestrationDb)
       // Recover deadlines armed before a restart.
       getWorkerTerminalAutoReleaseScheduler(this).rearm()
@@ -92,6 +94,14 @@ export abstract class RuntimeOrchestrationDatabaseAccess extends OrcaRuntimeWith
 
   stopRestoredMailRedrive(): void {
     this.restoredMailRedrive.stop()
+  }
+
+  private restoreEscalationRetries(db: OrchestrationDb): void {
+    try {
+      this.restoredMailRedrive.start(pendingEscalationMailboxes(db))
+    } catch (error) {
+      console.warn('[orchestration] scanning for owed escalations failed', error)
+    }
   }
 
   /** A database opened before chats could be resolved repointed no chat's mail: redo that once. One not
@@ -185,6 +195,7 @@ export abstract class RuntimeOrchestrationDatabaseAccess extends OrcaRuntimeWith
     this.bindCrewChanges(db)
     this.ensureOrchestrationFederationRelay()
     this.scheduleRestoredMessageRepoints()
+    this.restoreEscalationRetries(db)
     this.bindWorkerTerminalAutoRelease(db)
   }
 

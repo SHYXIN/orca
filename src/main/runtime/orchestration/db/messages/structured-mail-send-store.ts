@@ -11,7 +11,7 @@ export type StructuredMailSendRow = {
   session_id: string
   operation_id: string
   minted_at_ms: number
-  admitted?: true
+  admitted?: boolean
 }
 
 const SEND_COLUMNS = 'mailbox_handle, message_id, session_id, operation_id, minted_at_ms, admitted'
@@ -30,7 +30,7 @@ function readStructuredMailSendRow(row: SqliteRow): StructuredMailSendRow | unde
         session_id,
         operation_id,
         minted_at_ms,
-        ...(admitted === 1 ? { admitted: true } : {})
+        ...(typeof admitted === 'number' ? { admitted: admitted === 1 } : {})
       }
     : undefined
 }
@@ -43,6 +43,22 @@ export function getStructuredMailSends(
     .prepare(
       `SELECT ${SEND_COLUMNS} FROM structured_mail_sends WHERE mailbox_handle = ? ORDER BY minted_at_ms`
     )
+    .all(mailboxHandle)
+    .flatMap((row) => readStructuredMailSendRow(row) ?? [])
+}
+
+export function getUnadmittedEscalationSends(
+  db: OrchestrationDb,
+  mailboxHandle: string
+): StructuredMailSendRow[] {
+  return db.db
+    .prepare(`
+    SELECT s.mailbox_handle, s.message_id, s.session_id, s.operation_id, s.minted_at_ms, s.admitted
+      FROM structured_mail_sends AS s
+      CROSS JOIN messages AS m ON m.id = s.message_id
+     WHERE s.mailbox_handle = ? AND s.admitted = 0
+       AND m.type = 'escalation' AND m.read = 0 AND m.to_handle = s.mailbox_handle
+  `)
     .all(mailboxHandle)
     .flatMap((row) => readStructuredMailSendRow(row) ?? [])
 }
@@ -131,16 +147,18 @@ export function reserveStructuredMailSend(
   this: OrchestrationDb,
   row: StructuredMailSendRow,
   replacing?: string,
-  whole = false
+  whole = false,
+  trackAdmission = false
 ): boolean {
+  const admitted = trackAdmission ? 0 : null
   return runLifecycleWriteTransaction(this.db, 'reserve_structured_mail_send', () => {
     const reserved =
       replacing === undefined
         ? this.db
             .prepare(
               `INSERT INTO structured_mail_sends
-                 (mailbox_handle, message_id, session_id, operation_id, minted_at_ms)
-               VALUES (?, ?, ?, ?, ?)
+                 (mailbox_handle, message_id, session_id, operation_id, minted_at_ms, admitted)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(mailbox_handle, message_id) DO NOTHING`
             )
             .run(
@@ -148,18 +166,20 @@ export function reserveStructuredMailSend(
               row.message_id,
               row.session_id,
               row.operation_id,
-              row.minted_at_ms
+              row.minted_at_ms,
+              admitted
             ).changes === 1
         : this.db
             .prepare(
               `UPDATE structured_mail_sends
-                  SET session_id = ?, operation_id = ?, minted_at_ms = ?, admitted = 0
+                  SET session_id = ?, operation_id = ?, minted_at_ms = ?, admitted = ?
                 WHERE mailbox_handle = ? AND message_id = ? AND operation_id = ?`
             )
             .run(
               row.session_id,
               row.operation_id,
               row.minted_at_ms,
+              admitted,
               row.mailbox_handle,
               row.message_id,
               replacing
@@ -196,9 +216,9 @@ export function confirmStructuredMailAdmission(
   db.db
     .prepare(
       `UPDATE structured_mail_sends SET admitted = 1
-       WHERE mailbox_handle = ? AND session_id = ? AND operation_id = ? AND admitted = 0`
+       WHERE mailbox_handle = ? AND message_id = ? AND session_id = ? AND operation_id = ? AND admitted = 0`
     )
-    .run(row.mailbox_handle, row.session_id, row.operation_id)
+    .run(row.mailbox_handle, row.message_id, row.session_id, row.operation_id)
 }
 
 /** The chat has the card: move each message's current attempt under its id. One statement moves

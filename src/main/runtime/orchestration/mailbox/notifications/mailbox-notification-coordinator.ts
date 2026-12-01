@@ -1,8 +1,14 @@
 import type { OrchestrationDb } from '../../db/orchestration-db'
+import { hasPendingEscalation } from '../../db/messages/pending-escalations'
+import { isHostShuttingDown } from '../../../../startup/quit/host-shutdown-state'
+import { structuredMailboxEnded } from '../structured-mail/structured-mail-custody'
+import { structuredMailboxCustody } from '../routing/structured-session-mail-target'
 import {
   offerMailToAnyAgent,
-  offerRestoredMailOnlyToRunningAgent
+  offerRestoredMailOnlyToRunningAgent,
+  restoredMailNeedsRunningAgent
 } from '../structured-pointer/restored-mail-admission'
+import { getStructuredAgentSessionHost } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type {
   OrchestrationMailboxOwner,
   OrchestrationMailboxTerminal,
@@ -28,6 +34,7 @@ type NotificationCoordinatorDependencies<TWaiter extends OrchestrationMessageWai
   hasTerminalHandle: (handle: string) => boolean
   deliverForHandle: (handle: string, reservedTypes?: ReadonlySet<string>) => void
   notifyMessageArrived: (handle: string, messageType: string) => void
+  retry: (key: string, stillOwed: () => boolean) => void
   /** Waiters resolved together share one wake, so they share the batch the first one takes. */
   resolveMessageWaiters: (waiters: readonly TWaiter[]) => void
 }
@@ -37,9 +44,75 @@ export class OrchestrationMailboxNotificationCoordinator<
 > {
   constructor(private readonly deps: NotificationCoordinatorDependencies<TWaiter>) {}
 
-  deliverForHandle(handle: string, reservedTypes?: ReadonlySet<string>): void {
-    offerMailToAnyAgent(handle)
-    if (this.deps.structuredPointerDelivery?.deliverForHandle(handle, reservedTypes)) {
+  notifyWorkerReport = (handle: string, messageType: string): void => {
+    try {
+      this.deps.notifyMessageArrived(handle, messageType)
+    } catch (error) {
+      if (messageType === 'escalation') {
+        this.retryEscalation(handle)
+      }
+      console.warn('[orchestration] waking for a worker report failed', handle, error)
+    }
+  }
+
+  retryEscalation = (handle: string): void => {
+    const db = this.deps.getDb()
+    if (!db) {
+      return
+    }
+    this.deps.retry(`escalation:${handle}`, () => {
+      if (this.deps.getDb() !== db || isHostShuttingDown()) {
+        return false
+      }
+      try {
+        if (!hasPendingEscalation(db, handle) || structuredMailboxEnded(handle, db)) {
+          return false
+        }
+        const custody = structuredMailboxCustody(handle, db)
+        const delivery = this.deps.structuredPointerDelivery
+        if (custody === 'elsewhere') {
+          if (
+            this.deps.getMessageWaiters(handle)?.size ||
+            this.deps.pointerDelivery.reachesOpenTerminal(handle)
+          ) {
+            this.notifyMessageArrived(handle, 'escalation')
+          }
+          return false
+        }
+        if (
+          typeof custody === 'object' &&
+          (delivery?.mailHeld(custody.sessionId) ||
+            (restoredMailNeedsRunningAgent(handle) &&
+              !getStructuredAgentSessionHost()?.agentRunning(custody.sessionId)))
+        ) {
+          return false
+        }
+        if (!delivery?.handingOver(handle)) {
+          this.notifyMessageArrived(handle, 'escalation', true)
+        }
+      } catch (error) {
+        console.warn('[orchestration] retrying escalation delivery failed', handle, error)
+      }
+      return true
+    })
+  }
+
+  deliverForHandle(
+    handle: string,
+    reservedTypes?: ReadonlySet<string>,
+    retryEscalation = false
+  ): void {
+    if (!retryEscalation) {
+      offerMailToAnyAgent(handle)
+    }
+    if (
+      this.deps.structuredPointerDelivery?.deliverForHandle(
+        handle,
+        reservedTypes,
+        undefined,
+        retryEscalation
+      )
+    ) {
       return
     }
     this.deps.pointerDelivery.deliverForHandle(handle, reservedTypes)
@@ -87,7 +160,7 @@ export class OrchestrationMailboxNotificationCoordinator<
     )
   }
 
-  notifyMessageArrived(handle: string, messageType?: string): void {
+  notifyMessageArrived(handle: string, messageType?: string, retryEscalation = false): void {
     const { mailboxHandle, forwarded, directTypes } = this.resolveArrivedMailboxes(handle)
     this.notifyForwarded(forwarded)
     if (!mailboxHandle) {
@@ -110,8 +183,15 @@ export class OrchestrationMailboxNotificationCoordinator<
       // Let a check awakened in this drain mark its rows read before the push re-reads them.
       queueMicrotask(() => {
         try {
-          this.deps.deliverForHandle(mailboxHandle, reservedTypes)
+          if (retryEscalation) {
+            this.deliverForHandle(mailboxHandle, reservedTypes, true)
+          } else {
+            this.deps.deliverForHandle(mailboxHandle, reservedTypes)
+          }
         } catch (error) {
+          if (messageType === 'escalation') {
+            this.retryEscalation(mailboxHandle)
+          }
           console.warn(
             '[orchestration] delivering mailbox notification failed',
             mailboxHandle,

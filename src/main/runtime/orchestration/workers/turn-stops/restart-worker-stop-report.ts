@@ -10,11 +10,7 @@ import type {
 } from '../../../../native-chat/agent-session-wire/recovery/structured-agent-session-restart-resume-contract'
 import { chatWorkerDispatches } from './chat-worker-error-escalation'
 import type { WorkerTurnStopReportDeps } from './worker-turn-stop-report'
-import {
-  observeWorker,
-  reconsiderWorkerRest,
-  retryPendingWorkerGone
-} from './worker-presence-report'
+import { observeWorker, reconsiderWorkerRest } from './worker-presence-report'
 import {
   listUndecidedWorkerRests,
   readWorkerPresence
@@ -244,20 +240,16 @@ export async function reportWorkerStopsAcrossRestart(
     visit(dispatchId, () => deps.reportRestingPane(paneKey))
   }
   // No wait for mail outlives a restart, so none holds back a rest any more.
-  for (const dispatchId of listUndecidedWorkerRests(db)) {
-    const dispatch = db.getDispatchContextById(dispatchId)
-    if (
-      dispatch &&
-      deps.reportDeps.retryGoneReport &&
-      retryPendingWorkerGone(db, dispatchId, deps.reportDeps)
-    ) {
+  for (const { dispatchId, gone } of listUndecidedWorkerRests(db)) {
+    if (gone && deps.reportDeps.retryGoneReport) {
+      deps.reportDeps.retryGoneReport(db, dispatchId)
       continue
     }
     if (deps.resuming?.(dispatchId)) {
       continue
     }
     deps.armBackgroundWait?.(dispatchId)
-    const session = dispatch?.assignee_orca_session_id
+    const session = db.getDispatchContextById(dispatchId)?.assignee_orca_session_id
     if (!session || (awaitingDecision && !awaitingDecision.has(session))) {
       visit(dispatchId, () => {
         // An escalation that goes out only now promises a continue too.

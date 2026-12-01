@@ -26,6 +26,7 @@ import { STRUCTURED_MAIL_COALESCE_MS } from '../structured-mail/structured-mail-
 import { StructuredMailOverdue } from '../structured-mail/structured-mail-overdue'
 import { ORCHESTRATION_READINESS_TIMEOUT_MS } from '../../../../../shared/orchestration/orchestration-timing-budgets'
 import { structuredMailMessage } from '../structured-mail/structured-mail-source'
+import { mintAgentSessionOperationId } from './structured-pointer-operation-id'
 import {
   observeStructuredMailAttempt,
   settleStructuredMailAttempt
@@ -60,6 +61,7 @@ class Chat {
   afterSend: () => void = () => undefined
   /** The session each card went to, by operation id. */
   sessions = new Map<string, string>()
+  observed: string[] = []
 
   host(): StructuredMailboxPointerHost {
     const observe = (operationId: string): StructuredSendAnswer => {
@@ -105,13 +107,16 @@ class Chat {
         return this.queues ? { kind: 'queued' } : { kind: 'sent', state: 'accepted' }
       },
       observe: async (_sessionId, operationId) => observe(operationId),
-      observeMail: async (attempt) => ({
-        epoch: this.epoch,
-        state: observe(attempt.operation_id),
-        body: this.cards.get(attempt.operation_id)?.body ?? null,
-        withdrawal:
-          this.cards.get(attempt.operation_id)?.state === 'withdrawn' ? 'system' : 'unknown'
-      }),
+      observeMail: async (attempt) => {
+        this.observed.push(attempt.operation_id)
+        return {
+          epoch: this.epoch,
+          state: observe(attempt.operation_id),
+          body: this.cards.get(attempt.operation_id)?.body ?? null,
+          withdrawal:
+            this.cards.get(attempt.operation_id)?.state === 'withdrawn' ? 'system' : 'unknown'
+        }
+      },
       wakeQueue: () => undefined,
       withdraw: async (_sessionId, operationId) => {
         const card = this.cards.get(operationId)
@@ -488,6 +493,52 @@ describe('structured mail: one turn per wake', () => {
       expect(text).toMatch(/^You have 2 orchestration messages \(.*\)\. Run/)
     }
     expect(ids.map((id) => db.getMessageById(id)?.read)).toEqual([0, 0])
+  })
+
+  it('keeps one admitted escalation when its provider handover is uncertain after restart', async () => {
+    const id = send('Worker exited', 'escalation')
+    chat.crash = 'after'
+    lane(db, chat).deliverForHandle(MAILBOX)
+    await drain()
+    for (const card of chat.cards.values()) {
+      card.state = 'unknown'
+    }
+    chat.crash = null
+    lane(db, chat).deliverForHandle(MAILBOX)
+    await drain()
+    expect(chat.handed()).toEqual([[id]])
+    expect(db.getMessageById(id)?.read).toBe(0)
+  })
+
+  it('retries an unadmitted escalation without settling unchanged waiting cards', async () => {
+    chat.queues = true
+    const delivery = lane(db, chat)
+    const ids = Array.from({ length: 10 }, (_, index) => send(`Waiting ${index}`, 'question'))
+    delivery.deliverForHandle(MAILBOX)
+    await drain()
+    expect(chat.handed().flat()).toEqual(ids)
+
+    const id = send('Worker exited', 'escalation')
+    const operationId = mintAgentSessionOperationId(Date.now())
+    db.reserveStructuredMailSend(
+      {
+        mailbox_handle: MAILBOX,
+        message_id: id,
+        session_id: SESSION,
+        operation_id: operationId,
+        minted_at_ms: Date.now()
+      },
+      undefined,
+      false,
+      true
+    )
+    chat.observed.length = 0
+    delivery.deliverForHandle(MAILBOX, undefined, undefined, true)
+    await drain()
+
+    expect(chat.observed).toContain(operationId)
+    expect(chat.observed.every((id) => id === operationId)).toBe(true)
+    expect(chat.handed().flat()).toEqual([...ids, id])
   })
 
   it.each([

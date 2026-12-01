@@ -257,7 +257,7 @@ export function settleStructuredMailAttempt(
     case 'accepted': {
       const message = db.getMessageById(row.message_id)
       if (message) {
-        if (message.type === 'escalation' && !current.admitted) {
+        if (message.type === 'escalation' && current.admitted === false) {
           confirmStructuredMailAdmission(db, row)
         }
         reconcileLifecycleMessage(db, message)
@@ -275,6 +275,10 @@ export function settleStructuredMailAttempt(
       break
     }
     case 'unknown':
+      if (current.admitted === true) {
+        retireUnconsumed()
+        break
+      }
       // In doubt, at a settling pass or a send's own answer, whether the agent got it: point
       // it at the mail, its whole offer kept, so the next card names it and `check` reads it, never the
       // content again. A pointer in doubt is sent once more, as the caller bounds it.
@@ -293,6 +297,9 @@ export function settleStructuredMailAttempt(
       release()
       break
     case 'rejected':
+      if (current.admitted === false && db.getMessageById(row.message_id)?.type === 'escalation') {
+        confirmStructuredMailAdmission(db, row)
+      }
       if (state.cancelled) {
         db.retireStructuredMailSend(row, { read: false, taker: null })
       } else if (owed === 'stale') {
@@ -333,7 +340,7 @@ export function settleStructuredMailAttempt(
     case 'waiting':
     case 'unreadable': {
       const unread = db.getMessageById(row.message_id)
-      if (state.kind === 'waiting' && unread?.type === 'escalation' && !current.admitted) {
+      if (state.kind === 'waiting' && unread?.type === 'escalation' && current.admitted === false) {
         confirmStructuredMailAdmission(db, row)
       }
       if (unread && !unread.read && !unread.delivered_at) {

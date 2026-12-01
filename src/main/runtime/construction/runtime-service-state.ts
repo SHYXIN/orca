@@ -37,7 +37,6 @@ import { OrchestrationMailboxPointerDelivery } from '../orchestration/mailbox/te
 import { OrchestrationMailboxNotificationCoordinator } from '../orchestration/mailbox/notifications/mailbox-notification-coordinator'
 import { RuntimeMessageWaiters } from '../orchestration/mailbox/runtime-message-waiters'
 import type { RuntimeMessageWaiter } from '../orchestration/mailbox/runtime-message-waiters'
-import type { WorkerTurnStopReportDeps } from '../orchestration/workers/turn-stops/worker-turn-stop-report'
 import type { LostWorkerReport } from '../orchestration/terminal-authority/runtime-legacy-worker-terminal-recovery-persistence'
 import { terminalLastOutput } from '../terminal/output/tail/terminal-tail-read'
 import type { RuntimeSkillCommandOwner } from '../integrations/skill/runtime-skill-command-contract'
@@ -45,10 +44,6 @@ import { RuntimeTerminalStreamConsumers } from '../terminal/output/runtime-termi
 import type { RecentPtyOutputBuffer } from '../terminal/output/recent-pty-output-buffer'
 import { ORCA_LAYOUT_OWNER_IS_MAIN } from '../../../shared/workspace-layout/layout-owner-switch'
 import { mainListsEveryPane } from '../terminal/surface/main-terminal-surfaces'
-import { structuredMailboxCustody } from '../orchestration/mailbox/routing/structured-session-mail-target'
-import { structuredMailboxEnded } from '../orchestration/mailbox/structured-mail/structured-mail-custody'
-import { hasPendingEscalation } from '../orchestration/db/messages/pending-escalations'
-import { isHostShuttingDown } from '../../startup/quit/host-shutdown-state'
 
 export abstract class OrcaRuntimeWithStopRequestedPtyIds extends OrcaRuntimeWithAgentOrchestrationDependencies {
   protected abstract isSleptAgentLeaf(leaf: RuntimeLeafRecord): boolean
@@ -257,6 +252,7 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends OrcaRuntimeWith
       getMessageWaiters: (mailboxHandle) => this.messageWaiters.get(mailboxHandle),
       resolveStructuredTarget: (handle) => this.resolveStructuredMailboxTarget(handle),
       redeliver: (handle) => this.deliverPendingMessagesForHandle(handle),
+      retryEscalation: (handle) => this.orchestrationMailboxNotifications.retryEscalation(handle),
       getCliCommand: localOrchestrationCliCommand,
       replyFollowUp: (db, m, s) => this.structuredMailReplyFollowUp?.(db, m, s),
       reportItem: (db, m) => this.structuredMailReportItem?.(db, m) ?? Promise.resolve(null),
@@ -299,57 +295,21 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends OrcaRuntimeWith
       deliverForHandle: (handle, reservedTypes) =>
         this.deliverPendingMessagesForHandle(handle, reservedTypes),
       notifyMessageArrived: (handle, messageType) => this.notifyMessageArrived(handle, messageType),
+      retry: this.mailPointerRepointScheduler.retry.bind(this.mailPointerRepointScheduler),
       resolveMessageWaiters: (waiters) => this.messageWaiters.resolveNotified(waiters)
     })
 
   protected readonly messageWaiters = new RuntimeMessageWaiters()
 
-  protected retryEscalationDelivery(handle: string): void {
-    const db = this._orchestrationDb
-    if (!db) {
-      return
-    }
-    this.mailPointerRepointScheduler.retry(`escalation:${handle}`, () => {
-      if (this._orchestrationDb !== db || isHostShuttingDown()) {
-        return false
-      }
-      try {
-        if (
-          !hasPendingEscalation(db, handle) ||
-          structuredMailboxEnded(handle, db) ||
-          (structuredMailboxCustody(handle, db) === 'elsewhere' &&
-            !this.messageWaiters.has(handle) &&
-            !this.orchestrationMailboxDeliveryTarget.reachesOpenTerminal(handle))
-        ) {
-          return false
-        }
-        const delivery = this.orchestrationStructuredMailboxPointerDelivery
-        if (!delivery.handingOver(handle)) {
-          delivery.invalidateForRetry(handle)
-          this.orchestrationMailboxNotifications.notifyMessageArrived(handle, 'escalation')
-        }
-      } catch (error) {
-        console.warn('[orchestration] retrying escalation delivery failed', handle, error)
-      }
-      return true
-    })
-  }
-
-  protected readonly workerTurnStopReportDeps: WorkerTurnStopReportDeps = {
-    getDb: () => this._orchestrationDb,
-    isWaitingForMail: (mailbox) => this.messageWaiters.has(mailbox),
-    notify: (handle, messageType) => this.notifyMessageArrived(handle, messageType),
-    retryEscalation: (handle) => this.retryEscalationDelivery(handle),
-    retryGoneReport: (id, stillOwed) =>
-      this.mailPointerRepointScheduler.retry(
-        `gone:${id}`,
-        () => !isHostShuttingDown() && stillOwed()
-      ),
-    isChatMailbox: (mailbox) =>
-      typeof structuredMailboxCustody(mailbox, this._orchestrationDb) === 'object',
-    coordinatorApprovals: () => this.coordinatorApprovalsEnabled(),
-    ...hostWorkerTurnStopDeps(() => this.workerTurnStopReportDeps)
-  }
+  protected readonly workerTurnStopReportDeps = hostWorkerTurnStopDeps(
+    {
+      getDb: () => this._orchestrationDb,
+      isWaitingForMail: (mailbox) => this.messageWaiters.has(mailbox),
+      notify: this.orchestrationMailboxNotifications.notifyWorkerReport,
+      coordinatorApprovals: () => this.coordinatorApprovalsEnabled()
+    },
+    this.mailPointerRepointScheduler
+  )
 
   /** This machine's own setting: it runs the worker, so it decides whether an agent may allow its prompts. */
   coordinatorApprovalsEnabled(): boolean {

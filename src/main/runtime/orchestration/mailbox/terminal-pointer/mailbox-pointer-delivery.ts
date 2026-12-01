@@ -34,6 +34,10 @@ export class OrchestrationMailboxPointerDelivery<TWaiter extends OrchestrationMe
   private readonly coldParkedPtys = new Set<string>()
   constructor(private readonly deps: PointerDeliveryDependencies<TWaiter>) {}
 
+  reachesOpenTerminal(handle: string): boolean {
+    return this.deps.deliveryTarget.reachesOpenTerminal(handle)
+  }
+
   deliverForHandle(handle: string, reservedTypes?: ReadonlySet<string>): void {
     try {
       const terminal = this.deps.deliveryTarget.resolveTerminal(handle)

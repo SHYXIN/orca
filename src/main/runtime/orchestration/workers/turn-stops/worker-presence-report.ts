@@ -1,7 +1,7 @@
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import { hasOutboundCoordinatorReport } from '../../db/messages/dispatch-outbound-coordinator-report'
 import { readCoordinatorMailCount } from '../../db/messages/dispatch-read-mail'
-import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transaction-runner'
+import { observeWorkerGone } from './worker-gone-report'
 import { confirmUnknownWorkerStart, observeWorkerWorking } from './worker-working-observation'
 import { POTENTIALLY_LIVE_REMOTE_ATTACHMENT_STATES } from '../../db/federation/remote-attachment-liveness'
 import {
@@ -84,23 +84,13 @@ export function observeWorker(
   deps: WorkerTurnStopReportDeps
 ): boolean {
   const dispatchId = workerTurnStopDispatchId(target)
-  const current = readWorkerPresence(db, dispatchId)
   if (observation.presence === 'working') {
     observeWorkerWorking(db, target, observation.newTurn === true)
     return false
   }
   if (observation.presence === 'gone') {
-    // A worker whose Dispatch settled is gone for good, whichever edge sees it go next; one left open
-    // (a chat that mail restarts) ends only the provider its fence names.
-    const fence =
-      current?.presence === 'gone' && !isDispatchOpen(db, target)
-        ? current.fence
-        : observation.fence
-    // The coordinator is woken once the settlement and its report have committed.
-    const woken: [string, string][] = []
-    const sent = runLifecycleWriteTransaction(db.db, 'observe_worker_gone', () => {
-      const settled = observation.settle?.()
-      return reconcileWorkerReport(
+    return observeWorkerGone(db, target, observation, deps, (current, fence, settled, reportDeps) =>
+      reconcileWorkerReport(
         db,
         target,
         nextWorkerPresence(current, {
@@ -111,17 +101,11 @@ export function observeWorker(
             observation
           )
         }),
-        { ...deps, notify: (handle, type) => woken.push([handle, type]) }
+        reportDeps
       )
-    })
-    if (target.kind === 'local' && (sent || !retryPendingWorkerGone(db, dispatchId, deps))) {
-      deps.usageLimitStall?.release(dispatchId)
-    }
-    for (const [handle, type] of woken) {
-      deps.notify(handle, type)
-    }
-    return sent
+    )
   }
+  const current = readWorkerPresence(db, dispatchId)
   const { rest } = observation
   // A rest proves its turn ran, though a missed hook may have hidden the turn's start.
   if (target.kind === 'local' && !isWorkerStartRest(rest.reason)) {
@@ -159,41 +143,6 @@ export function reconsiderWorkerRest(
   // A gone report names how its Dispatch settled, so it is still owed once the Dispatch closed.
   const target = row?.report ? currentWorkerTarget(db, dispatchId, row.presence === 'gone') : null
   return row && target ? reconcileWorkerReport(db, target, { ...row, changed: false }, deps) : false
-}
-
-/** The persisted gone report takes over when a worker can no longer reach its stall deadline. */
-export function retryPendingWorkerGone(
-  db: OrchestrationDb,
-  dispatchId: string,
-  deps: WorkerTurnStopReportDeps
-): boolean {
-  const owes = () => {
-    const row = readWorkerPresence(db, dispatchId)
-    return row?.presence === 'gone' && row.report !== null
-  }
-  if (!owes()) {
-    return false
-  }
-  deps.retryGoneReport?.(dispatchId, () => {
-    if (deps.getDb() !== db) {
-      return false
-    }
-    try {
-      const dispatch = db.getDispatchContextById(dispatchId)
-      if (owes() && dispatch && db.getRun(dispatch.run_id)) {
-        reconsiderWorkerRest(db, dispatchId, deps)
-        if (owes()) {
-          return true
-        }
-      }
-      deps.usageLimitStall?.release(dispatchId)
-      return false
-    } catch (error) {
-      console.warn('[orchestration] retrying a gone worker report failed', dispatchId, error)
-      return true
-    }
-  })
-  return true
 }
 
 /** A worker's wait for mail that ended empty no longer holds back its rest. */
@@ -247,15 +196,6 @@ function currentWorkerTarget(
   return attachment && LIVE_ATTACHMENT_STATES.includes(attachment.state)
     ? { kind: 'remote', attachment }
     : null
-}
-
-/** A remote attachment settles at its Run home; this side sees only active ones. */
-function isDispatchOpen(db: OrchestrationDb, target: WorkerTurnStopDispatch): boolean {
-  if (target.kind === 'remote') {
-    return true
-  }
-  const status = db.getDispatchContextById(target.dispatch.id)?.status
-  return status === 'pending' || status === 'dispatched'
 }
 
 function storedReport(

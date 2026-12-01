@@ -1,6 +1,9 @@
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import type { OrchestrationCliCommand } from '../../workers/launch/orchestration-cli-command'
-import type { StructuredMailSendRow } from '../../db/messages/structured-mail-send-store'
+import {
+  getUnadmittedEscalationSends,
+  type StructuredMailSendRow
+} from '../../db/messages/structured-mail-send-store'
 import type { StructuredMailboxPointerHost } from '../structured-pointer/structured-mailbox-pointer-host-contract'
 import type { QueuedMessageOwed } from '../../../../native-chat/agent-session-journal/queued-messages/queued-message-consume-error'
 import type { JournalMailObservation } from '../../../../native-chat/agent-session-journal/journal-mail-observation'
@@ -8,8 +11,62 @@ import { structuredMailCardIdOf } from '../structured-pointer/structured-pointer
 import {
   observeStructuredMailAttempt,
   settleStructuredMailAttempt,
+  type StructuredMailAuthority,
   type StructuredMailResend
 } from './structured-mail-custody'
+import type { StructuredMailSettledState } from './structured-mail-settled-state'
+import type { StructuredMailOverdue } from './structured-mail-overdue'
+import { ownerAdjustedOwed } from '../../structured-mail-owner-narrowing'
+
+/** A timed retry checks only unadmitted escalations. Journal and ownership edges can settle all mail. */
+export function settleMailboxSendsForPass(input: {
+  db: OrchestrationDb
+  mailboxHandle: string
+  owner: string | null
+  host: StructuredMailboxPointerHost
+  cliCommand: () => OrchestrationCliCommand
+  authority: StructuredMailAuthority
+  state: StructuredMailSettledState
+  overdue: StructuredMailOverdue
+  retryEscalation: boolean
+}): Promise<StructuredMailSettlement> | null {
+  const { db, mailboxHandle, owner, host, authority, state, overdue } = input
+  const settleAll = state.needsSettling(mailboxHandle, owner) || authority.ended(mailboxHandle)
+  if (!settleAll && !input.retryEscalation) {
+    return null
+  }
+  const idle = new Map<string, Promise<boolean>>()
+  const idleOnce = (id: string): Promise<boolean> => {
+    const read =
+      idle.get(id) ??
+      (async () => !host.mailHeld?.(id) && (await host.idle?.(id).catch(() => false)) === true)()
+    idle.set(id, read)
+    return read
+  }
+  const settle = (rows?: readonly StructuredMailSendRow[]) =>
+    settleStructuredMailSends({
+      db,
+      mailboxHandle,
+      host,
+      rows,
+      cliCommand: input.cliCommand(),
+      repoint: (row) => authority.repointOnce(row),
+      ...(rows
+        ? {}
+        : {
+            overdue: {
+              check: async (row, epoch) =>
+                overdue.overdue(row, epoch, await idleOnce(row.session_id)),
+              waiting: (waiting) => overdue.keepOnly(mailboxHandle, waiting)
+            }
+          }),
+      owed: (id, ids) =>
+        ownerAdjustedOwed(authority.owedTo(id, mailboxHandle, ids), host, id, ids, db)
+    })
+  return settleAll
+    ? state.settle(mailboxHandle, owner, () => settle())
+    : settle(getUnadmittedEscalationSends(db, mailboxHandle))
+}
 
 /** Settle what became of earlier sends: the ids still in a chat's hands, and sends to make again.
  *  The chat's host answers what each became; this only stamps it, each retirement guarded by its
@@ -21,6 +78,7 @@ export async function settleStructuredMailSends(input: {
   cliCommand: OrchestrationCliCommand
   owed: (sessionId: string, messageIds: readonly string[]) => QueuedMessageOwed
   repoint?: (row: StructuredMailSendRow) => boolean
+  rows?: readonly StructuredMailSendRow[]
   /** Whether a send the chat still holds as waiting is overdue, so in doubt; and, after the settle,
    *  the sends still waiting. */
   overdue?: {
@@ -36,7 +94,7 @@ export async function settleStructuredMailSends(input: {
   let released = false
   // A card's rows settle together, against one observation taken after any withdrawal.
   const cards = new Map<string, StructuredMailSendRow[]>()
-  for (const row of db.getStructuredMailSends(mailboxHandle)) {
+  for (const row of input.rows ?? db.getStructuredMailSends(mailboxHandle)) {
     const key = `${row.session_id}\0${row.operation_id}`
     const card = cards.get(key)
     if (card) {

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import { dispatchReportMailbox } from '../reports/dispatch-report-mailbox'
 import { hasOutboundCoordinatorReport } from '../../db/messages/dispatch-outbound-coordinator-report'
@@ -10,12 +9,21 @@ import type {
 import { escalateWorkerFailure } from '../reports/worker-failure-escalation'
 import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transaction-runner'
 import type { WorkerApprovalPayload } from '../../../../../shared/orchestration/approvals/worker-approval-payload'
+import { stopReportId } from './worker-stop-report-ids'
 import { describeApprovalClosed } from './worker-approval-text'
 import { describeStop, WORKER_STOP_SUBJECTS } from './worker-turn-stop-wording'
 import type { AgentBackgroundWait } from '../../../../../shared/agent-status/lifecycle/agent-background-wait'
 import type { UnconfirmedStartEvidence } from './unconfirmed-start-evidence'
 import type { UsageLimitFacts } from './chat-worker-usage-limit-read'
 import type { UsageLimitStallTimers } from './chat-worker-usage-limit-stall'
+
+export {
+  approvalReportId,
+  failedLeadTurnFence,
+  isFailedLeadTurnFence,
+  presenceReportId,
+  stopReportId
+} from './worker-stop-report-ids'
 
 export type WorkerTurnStopReason =
   | 'finished'
@@ -110,9 +118,12 @@ export type WorkerTurnStopReportDeps = {
   /** `check --wait` holds a `dispatch:<id>` waiter: a deliberate wait. */
   isWaitingForMail: (mailbox: string) => boolean
   notify: (handle: string, messageType: string) => void
-  retryEscalation?: (mailbox: string) => void
   /** Revisit a durable gone observation whose report could not be committed. */
-  retryGoneReport?: (dispatchId: string, stillOwed: () => boolean) => void
+  retryGoneReport?: (
+    db: OrchestrationDb,
+    dispatchId: string,
+    uncommitted?: { fence: string; commit: () => boolean }
+  ) => void
   /** Whether a mailbox reaches a chat coordinator, whose user sees the approval card; unknown reads as no. */
   isChatMailbox?: (mailbox: string) => boolean
   /** Whether the user lets coordinator agents allow this machine's workers' prompts; unknown reads as no. */
@@ -200,6 +211,7 @@ export function sendWorkerReport(
     return false
   }
   const woken: [string, string][] = []
+  const nested = db.db.isTransaction
   let sent: boolean
   try {
     // The report and the presence record that names it commit together.
@@ -214,15 +226,15 @@ export function sendWorkerReport(
       return inMail
     })
   } catch (error) {
+    if (nested && !db.db.isTransaction) {
+      throw error
+    }
     console.warn('[orchestration] failed to send a worker stop report', dispatchId, error)
     return false
   }
   // A committed report is owed to the mailbox until its delivery is admitted.
   for (const [handle, type] of woken) {
     try {
-      if (type === 'escalation') {
-        deps.retryEscalation?.(handle)
-      }
       deps.notify(handle, type)
     } catch (error) {
       console.warn('[orchestration] waking for a worker stop report failed', handle, error)
@@ -242,7 +254,7 @@ function mailWorkerReport(
   deps: WorkerTurnStopReportDeps,
   woken: [string, string][]
 ): boolean {
-  const message = escalateWorkerFailure(
+  escalateWorkerFailure(
     db,
     dispatch,
     {
@@ -264,14 +276,7 @@ function mailWorkerReport(
     },
     (handle, type) => woken.push([handle, type])
   )
-  if (message) {
-    return true
-  }
-  const previous = db.getMessageById(id)
-  if (previous?.type === 'escalation' && !previous.read) {
-    deps.retryEscalation?.(previous.to_handle)
-  }
-  return previous !== undefined
+  return db.getMessageById(id) !== undefined
 }
 
 /** The Run home imports relayed worker mail into the coordinator's Run and wakes it. The queued
@@ -315,37 +320,6 @@ export function relayWorkerMail(
     })
   })
   return true
-}
-
-const FAILED_LEAD_FENCE_PREFIX = 'failed-lead:'
-
-/** Names a lead turn that failed under live children by its end: a restart that remints the process id,
- *  a prompt in between, or the later all-clear is the same failure, under one stable report id. */
-export function failedLeadTurnFence(since: number): string {
-  return `${FAILED_LEAD_FENCE_PREFIX}${since}`
-}
-
-export function isFailedLeadTurnFence(fence: string | null): fence is string {
-  return fence?.startsWith(FAILED_LEAD_FENCE_PREFIX) === true
-}
-
-function shortHash(parts: unknown[]): string {
-  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24)
-}
-
-/** A stable message id: writing the same report twice is a no-op. */
-export function stopReportId(dispatchId: string, stopKey: string): string {
-  return `msg_stop_${shortHash([dispatchId, stopKey])}`
-}
-
-/** One stable id per rest: writing it twice, here or at a Run home, is a no-op. */
-export function presenceReportId(dispatchId: string, generation: number): string {
-  return `msg_rest_${shortHash([dispatchId, generation])}`
-}
-
-/** Approvals open and close on their own, so each keeps one report whatever the worker does meanwhile. */
-export function approvalReportId(dispatchId: string, approvalId: string): string {
-  return stopReportId(dispatchId, `approval:${approvalId}`)
 }
 
 /** The one closing line for a reported approval; the same stable id makes a second closer a no-op. */
