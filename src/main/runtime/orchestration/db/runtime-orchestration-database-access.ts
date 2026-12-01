@@ -98,7 +98,7 @@ export abstract class RuntimeOrchestrationDatabaseAccess extends OrcaRuntimeWith
 
   private restoreEscalationRetries(db: OrchestrationDb): void {
     try {
-      this.restoredMailRedrive.start(pendingEscalationMailboxes(db))
+      pendingEscalationMailboxes(db).forEach(this.orchestrationMailboxNotifications.retryEscalation)
     } catch (error) {
       console.warn('[orchestration] scanning for owed escalations failed', error)
     }

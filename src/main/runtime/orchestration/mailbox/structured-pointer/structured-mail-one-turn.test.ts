@@ -498,21 +498,6 @@ describe('structured mail: one turn per wake', () => {
     expect(ids.map((id) => db.getMessageById(id)?.read)).toEqual([0, 0])
   })
 
-  it('keeps one admitted escalation when its provider handover is uncertain after restart', async () => {
-    const id = send('Worker exited', 'escalation')
-    chat.crash = 'after'
-    lane(db, chat).deliverForHandle(MAILBOX)
-    await drain()
-    for (const card of chat.cards.values()) {
-      card.state = 'unknown'
-    }
-    chat.crash = null
-    lane(db, chat).deliverForHandle(MAILBOX)
-    await drain()
-    expect(chat.handed()).toEqual([[id]])
-    expect(db.getMessageById(id)?.read).toBe(0)
-  })
-
   it('retries an unadmitted escalation without settling unchanged waiting cards', async () => {
     chat.queues = true
     chat.idle = false

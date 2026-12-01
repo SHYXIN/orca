@@ -36,19 +36,13 @@ export function hostWorkerTurnStopDeps(
           return false
         }
         try {
-          if (hasGoneReportRecipient(db, id)) {
-            if (commit) {
-              commit()
-              commit = undefined
-            } else {
-              reconsiderWorkerRest(db, id, resolved)
-            }
-            if (hasPendingWorkerGone(db, id)) {
-              return true
-            }
+          if (commit) {
+            commit()
+            commit = undefined
+          } else if (hasPendingWorkerGone(db, id) && hasGoneReportRecipient(db, id)) {
+            reconsiderWorkerRest(db, id, resolved)
           }
-          resolved.usageLimitStall?.release(id)
-          return false
+          return hasPendingWorkerGone(db, id) && hasGoneReportRecipient(db, id)
         } catch (error) {
           console.warn('[orchestration] retrying a gone worker report failed', id, error)
           return true

@@ -76,6 +76,7 @@ export class OrchestrationMailboxNotificationCoordinator<
             this.deps.pointerDelivery.reachesOpenTerminal(handle)
           ) {
             this.notifyMessageArrived(handle, 'escalation')
+            return true
           }
           return false
         }

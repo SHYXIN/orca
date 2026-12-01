@@ -260,10 +260,6 @@ export function settleStructuredMailAttempt(
       break
     }
     case 'unknown':
-      if (current.admitted === true) {
-        retireUnconsumed()
-        break
-      }
       // In doubt, at a settling pass or a send's own answer, whether the agent got it: point
       // it at the mail, its whole offer kept, so the next card names it and `check` reads it, never the
       // content again. A pointer in doubt is sent once more, as the caller bounds it.

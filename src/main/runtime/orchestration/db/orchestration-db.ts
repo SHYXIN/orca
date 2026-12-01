@@ -113,7 +113,7 @@ class OrchestrationDbCore {
       )
       for (const column of columns) {
         if (!existing.has(column)) {
-          const definition = table === 'structured_mail_sends' ? 'INTEGER DEFAULT 0' : 'TEXT'
+          const definition = table === 'structured_mail_sends' ? 'INTEGER' : 'TEXT'
           this.db.exec(
             table === 'messages' && column === 'whole_offer_operation_id'
               ? `BEGIN IMMEDIATE;

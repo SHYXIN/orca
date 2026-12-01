@@ -2,7 +2,6 @@
 
 import { StructuredMailPasses } from './structured-mail-passes'
 import type { OrchestrationDb } from '../../db/orchestration-db'
-import { hasPendingEscalation } from '../../db/messages/pending-escalations'
 import type { OrchestrationMessageWaiter } from '../terminal-pointer/mailbox-pointer-eligibility'
 import type {
   StructuredMailFollowUp,
@@ -185,7 +184,6 @@ export class OrchestrationStructuredMailboxPointerDelivery<
         if (!retryEscalation) {
           this.forgetSettled(mailboxHandle)
         }
-        this.deps.retryEscalation?.(mailboxHandle)
       }
     )
   }
@@ -258,7 +256,6 @@ export class OrchestrationStructuredMailboxPointerDelivery<
         )) === 'park'
       ) {
         this.parking.park(mailboxHandle, target.sessionId, currentReservedTypes)
-        this.retryParkedEscalation(db, mailboxHandle)
         return
       }
       if (await this.burst.holding(db, mailboxHandle, target.sessionId)) {
@@ -319,7 +316,6 @@ export class OrchestrationStructuredMailboxPointerDelivery<
       if (step === 'park') {
         // An edge during the send may have taken the entry; the refusal still waits for the next one.
         this.parking.park(mailboxHandle, selectedFor, currentReservedTypes)
-        this.retryParkedEscalation(db, mailboxHandle)
         return
       }
       // The arrival snapshot protects its first handoff; successors derive live waiter ownership.
@@ -344,11 +340,5 @@ export class OrchestrationStructuredMailboxPointerDelivery<
 
   private redeliver(mailboxHandle: string): void {
     ;(this.deps.redeliver ?? ((handle: string) => this.deliverForHandle(handle)))(mailboxHandle)
-  }
-
-  private retryParkedEscalation(db: OrchestrationDb, mailboxHandle: string): void {
-    if (this.deps.retryEscalation && hasPendingEscalation(db, mailboxHandle)) {
-      this.deps.retryEscalation(mailboxHandle)
-    }
   }
 }

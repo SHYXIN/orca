@@ -260,6 +260,9 @@ export abstract class OrcaRuntimeWithRefreshFloatingWorkspacePtyLiveness extends
       this.botGroupRoomMailArrived(roomGroupId)
       return
     }
+    if (messageType === 'escalation') {
+      this.orchestrationMailboxNotifications.retryEscalation(handle)
+    }
     if (!handle.startsWith('dispatch:')) {
       this.mailPointerRepointScheduler.schedule(handle)
     } else {

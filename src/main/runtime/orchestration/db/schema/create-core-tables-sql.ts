@@ -225,7 +225,7 @@ CREATE TABLE IF NOT EXISTS structured_mail_sends (
   session_id     TEXT NOT NULL,
   operation_id   TEXT NOT NULL,
   minted_at_ms   INTEGER NOT NULL,
-  admitted       INTEGER DEFAULT 0,
+  admitted       INTEGER,
   PRIMARY KEY (mailbox_handle, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_structured_mail_sends_session ON structured_mail_sends(session_id);
