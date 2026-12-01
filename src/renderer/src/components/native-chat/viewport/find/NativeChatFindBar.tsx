@@ -16,15 +16,15 @@ export function NativeChatFindBar({
 }): React.JSX.Element {
   const t = useTranslate()
   const { query, setQuery, close, rootRef, barRef, inputRef, takeOpenFocus, revealMatch } = find
-  // A bar restored with its chat doesn't jump to a match: the reader's place comes back instead.
-  const [restored] = useState(() => !find.isOpenedHere())
+  // Opening with a retained query leaves the reader in place until they search or step.
+  const [initialQuery] = useState(query)
   const { matchCount, activeIndex, step } = useNativeChatFindMatches({
     rootRef,
     barRef,
     query,
     isVisible,
     revealMatch,
-    restoredQuery: restored ? query : null
+    restoredQuery: initialQuery
   })
 
   const opened = useRef(false)
